@@ -39,12 +39,21 @@ OLD_AGES = ["5", "6", "7", "8"]     # 30~49세
 REFERENCE = "날씨"                   # 연령대 간 비교용 기준 검색어
 MIN_SHORTS_PER_MEME = 3            # 밈 1개당 확보할 최소 쇼츠 개수
 
-# 브이로그·언박싱·일상 리뷰 등 밈과 무관한 포괄 장르 필터
+# 브이로그·언박싱·뉴스·일상 리뷰 등 밈과 무관한 포괄 장르/노이즈 필터
 NOISE_WORDS = (
     "브이로그", "vlog", "언박싱", "unboxing", "하울", "haul",
-    "먹방", "리뷰", "공부법", "루틴", "코디", "메이크업", "뉴스", "하이라이트"
+    "먹방", "리뷰", "공부법", "루틴", "코디", "메이크업", "뉴스",
+    "하이라이트", "예고", "공식mv", "mv", "사건", "사고", "날씨", "중계"
 )
-MEME_QUERIES = ["밈", "챌린지", "틱톡 밈", "릴스 유행"]
+MEME_QUERIES = [
+    "요즘 유행 밈",
+    "10대 밈",
+    "20대 밈",
+    "틱톡 밈",
+    "릴스 유행",
+    "쇼츠 챌린지",
+    "요즘 드립",
+]
 
 
 def log(msg):
@@ -98,7 +107,7 @@ def yt_get(path, **params):
 
 
 def is_noise_title(title):
-    low = title.lower()
+    low = (title or "").lower()
     return any(w in low for w in NOISE_WORDS)
 
 
@@ -123,34 +132,35 @@ def fetch_comments_for_videos(videos):
             v["comments"] = []
 
 
-def collect_youtube(max_videos=30):
+def collect_youtube(max_videos=35):
     ids = []
-    since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since_7d = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for q in MEME_QUERIES:
         try:
             found = yt_get(
                 "search", part="id", type="video", videoDuration="short",
                 order="viewCount", regionCode="KR", relevanceLanguage="ko",
-                publishedAfter=since, q=q, maxResults=25
+                publishedAfter=since_7d, q=q, maxResults=20
             )
             ids += [i["id"]["videoId"] for i in found.get("items", [])]
         except requests.HTTPError as e:
             log(f"[경고] 유튜브 검색 실패({q}): {e}")
 
     try:
-        popular = yt_get("videos", part="id", chart="mostPopular", regionCode="KR", maxResults=30)
+        popular = yt_get("videos", part="id", chart="mostPopular", regionCode="KR", maxResults=25)
         ids += [i["id"] for i in popular.get("items", [])]
     except requests.HTTPError as e:
         log(f"[경고] 유튜브 인기급상승 실패: {e}")
 
-    ids = list(dict.fromkeys(ids))[:120]
+    ids = list(dict.fromkeys(ids))[:140]
 
     videos = []
     for i in range(0, len(ids), 50):
         data = yt_get("videos", part="snippet,contentDetails,statistics", id=",".join(ids[i:i + 50]))
         for v in data.get("items", []):
             title = v["snippet"]["title"]
-            if iso_seconds(v["contentDetails"]["duration"]) <= 180 and not is_noise_title(title):
+            # 쇼츠 길이(보통 60초 이하, 여유 있게 90초 이하) 및 노이즈 필터 적용
+            if iso_seconds(v["contentDetails"]["duration"]) <= 90 and not is_noise_title(title):
                 videos.append({
                     "id": v["id"],
                     "title": title,
@@ -166,10 +176,11 @@ def collect_youtube(max_videos=30):
 
 
 def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_videos=None, used_ids=None):
-    """특정 밈 키워드에 맞는 유튜브 쇼츠를 최소 min_count개 이상 수집."""
+    """특정 밈 키워드에 맞는 최근 유튜브 쇼츠를 최소 min_count개 이상 수집."""
     used_ids = used_ids if used_ids is not None else set()
     matched = []
     seen_local = set()
+    since_30d = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def add_video(v):
         vid = v["id"]
@@ -201,9 +212,10 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
                 part="id",
                 type="video",
                 videoDuration="short",
-                order="relevance",
+                order="viewCount",
                 regionCode="KR",
                 relevanceLanguage="ko",
+                publishedAfter=since_30d,
                 q=q,
                 maxResults=10,
             )
@@ -221,7 +233,7 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
             data = yt_get("videos", part="snippet,contentDetails,statistics", id=",".join(batch_ids))
             for v in data.get("items", []):
                 title = v["snippet"]["title"]
-                if iso_seconds(v["contentDetails"]["duration"]) <= 180 and not is_noise_title(title):
+                if iso_seconds(v["contentDetails"]["duration"]) <= 90 and not is_noise_title(title):
                     fetched.append({
                         "id": v["id"],
                         "title": title,
@@ -229,7 +241,6 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
                         "comments": [],
                     })
 
-        # 키워드가 제목에 포함된 영상을 우선 배치하고, 부족하면 나머지 쇼츠로 채움
         kw_first = [v for v in fetched if kw_low in v["title"].lower()]
         others = [v for v in fetched if kw_low not in v["title"].lower()]
         for v in kw_first + others:
@@ -238,7 +249,6 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
             if v["id"] not in used_ids or len(matched) < min_count:
                 add_video(v)
 
-    # 최종 중복 사용 최소화: 다른 밈에서 이미 쓴 영상과 최대한 겹치지 않게 정렬
     matched.sort(key=lambda x: (1 if x["id"] in used_ids else 0, -x.get("views", 0)))
     for v in matched[:max(min_count, len(matched))]:
         used_ids.add(v["id"])
@@ -251,7 +261,7 @@ def collect_google_trends():
         r = requests.get("https://trends.google.co.kr/trending/rss?geo=KR", timeout=30)
         r.raise_for_status()
         titles = [i.findtext("title") for i in ET.fromstring(r.content).iter("item") if i.findtext("title")]
-        return [t for t in titles if not is_noise_title(t)][:15]
+        return [t for t in titles if not is_noise_title(t)][:10]
     except Exception as e:
         log(f"[경고] 구글 트렌드 실패: {e}")
         return []
@@ -334,19 +344,21 @@ def extract_keywords(videos, trends, existing_norm_titles):
     lines = [f"- {v['title']} | 댓글: {' / '.join(v['comments'][:6])}" for v in videos]
     existing_sample = ", ".join(sorted(existing_norm_titles)[:80]) or "없음"
     prompt = (
-        "너는 현재 한국 10~20대 숏폼(유튜브 쇼츠, 인스타 릴스, 틱톡)에서 실제로 유행 중인 "
-        "구체적인 밈·챌린지·신조어·유행 BGM 키워드를 선별하는 큐레이터다.\n"
-        "아래 쇼츠 제목·댓글과 보조 검색어에서 '요즘 뜨는 특정 밈/챌린지/신조어/음원' 키워드 5~10개를 뽑아라.\n\n"
+        "너는 현재 한국 10~20대(중고생·대학생·사회초년생) 숏폼(유튜브 쇼츠, 인스타 릴스, 틱톡)에서 "
+        "실제로 바이럴 중인 최신 밈·챌린지·신조어/드립·유행 BGM 키워드를 골라내는 큐레이터다.\n"
+        "제공된 쇼츠 제목·댓글과 보조 검색어를 바탕으로, 지금 10~20대가 따라 하거나 패러디하거나 "
+        "댓글 드립으로 쓰는 '구체적인 밈·챌린지·신조어·음원' 키워드 6~10개를 뽑아라.\n\n"
         "[절대 뽑지 말아야 할 것]\n"
-        "- 브이로그, 언박싱, 먹방, 리뷰, 일상, 게임, 코디, 메이크업, 루틴 등 포괄적인 영상 장르/카테고리\n"
-        "- 오래된 상투적 유행어·단어 (예: 갓생, 폼 미쳤다, 킹받네, 긁적, 존버 등 몇 년 지난 표현)\n"
-        "- 일반 뉴스, 사건/사고, 날씨, 스포츠 경기 결과, 단순 연예인/인플루언서 이름\n"
+        "- 브이로그, 언박싱, 먹방, 리뷰, 일상, 게임, 코디, 메이크업, 루틴 등 포괄적인 장르/카테고리\n"
+        "- 이미 유행이 한참 지나 식상해진 옛날 밈·유행어 (예: 갓생, 폼 미쳤다, 킹받네, 존버, 마라탕후루, 슬릭백 등)\n"
+        "- 뉴스/사건/정치/날씨/스포츠 경기 결과, 단순 연예인 본명이나 방송 프로그램명\n"
         f"- 이미 등록된 밈과 겹치는 항목(정규화 기준 참고: {existing_sample})\n\n"
-        "[원하는 결과물의 성격 예시]\n"
-        "- 구체적인 밈·챌린지·춤·신조어·음원 이름 (예: 영크크, 67밈, neon춤 등 최근 숏폼에서 파생·확산된 고유 명칭/표현)\n"
-        "- 댓글에서 사람들이 따라 쓰거나, '이게 뭐임', '중독된다', '요즘 계속 뜸' 같은 반응이 달린 핵심 키워드 우선\n\n"
+        "[선별 기준]\n"
+        "- 최근 숏폼에서 파생·확산된 구체적 명칭·표현·챌린지·음원 밈 우선\n"
+        "- 댓글에서 사람들이 밈으로 소비하거나 반응이 활발한 키워드 우선\n"
+        "- 검색하기 좋은 깔끔한 키워드 형태(너무 긴 문장이나 이모지 제외)\n\n"
         '출력은 반드시 JSON 문자열 배열만: ["키워드1", "키워드2"]\n\n'
-        f"[보조 검색어]\n{', '.join(trends)}\n\n[유튜브 쇼츠]\n" + "\n".join(lines)
+        f"[보조 검색어(참고만 할 것)]\n{', '.join(trends)}\n\n[최근 유튜브 쇼츠]\n" + "\n".join(lines)
     )
     out = gemini_json(prompt)
     cleaned = []
@@ -469,8 +481,12 @@ def main():
     for kw in keywords:
         n = naver.get(kw, {})
         surge = n.get("surge_ratio")
+        ratio = n.get("ratio")
         if surge is not None and surge < 0.6:
             log(f"  [제외/주의] '{kw}' 최근 급등세 약함 (surge_ratio={surge})")
+            continue
+        if ratio is not None and ratio < 0.8:
+            log(f"  [제외/주의] '{kw}' 1020 검색 비중 낮음 (ratio={ratio})")
             continue
         filtered_keywords.append(kw)
 
