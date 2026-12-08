@@ -175,7 +175,7 @@ def collect_youtube(max_videos=35):
 
 
 def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_videos=None, used_ids=None):
-    """특정 밈 키워드에 맞는 최근 유튜브 쇼츠를 최소 min_count개 이상 수집."""
+    """특정 밈 키워드에 맞는 유튜브 쇼츠를 최소 min_count개 이상 수집."""
     used_ids = used_ids if used_ids is not None else set()
     matched = []
     seen_local = set()
@@ -194,7 +194,6 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
             "comments": v.get("comments", []),
         })
 
-    # 괄호 안 영문/별칭이 있으면 핵심 키워드도 함께 매칭할 수 있게 토큰 추출
     base_kw = re.sub(r"\([^)]*\)", "", keyword).strip() or keyword
     tokens = [t.lower() for t in {keyword, base_kw} if t.strip()]
 
@@ -209,28 +208,32 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
 
     candidate_ids = []
     queries = [f"{base_kw} 밈 쇼츠", f"{base_kw} 챌린지 릴스", f"{base_kw} 쇼츠"]
-    for q in queries:
+    for use_recent in (True, False):
         if len(matched) + len(candidate_ids) >= min_count * 3:
             break
-        try:
-            res = yt_get(
-                "search",
-                part="id",
-                type="video",
-                videoDuration="short",
-                order="relevance",
-                regionCode="KR",
-                relevanceLanguage="ko",
-                publishedAfter=since_30d,
-                q=q,
-                maxResults=10,
-            )
-            for item in res.get("items", []):
-                vid = item.get("id", {}).get("videoId")
-                if vid and vid not in seen_local and vid not in candidate_ids:
-                    candidate_ids.append(vid)
-        except requests.HTTPError as e:
-            log(f"  [경고] 키워드 쇼츠 검색 실패({q}): {e}")
+        for q in queries:
+            if len(matched) + len(candidate_ids) >= min_count * 3:
+                break
+            params = {
+                "part": "id",
+                "type": "video",
+                "videoDuration": "short",
+                "order": "viewCount" if use_recent else "relevance",
+                "regionCode": "KR",
+                "relevanceLanguage": "ko",
+                "q": q,
+                "maxResults": 10,
+            }
+            if use_recent:
+                params["publishedAfter"] = since_30d
+            try:
+                res = yt_get("search", **params)
+                for item in res.get("items", []):
+                    vid = item.get("id", {}).get("videoId")
+                    if vid and vid not in seen_local and vid not in candidate_ids:
+                        candidate_ids.append(vid)
+            except requests.HTTPError as e:
+                log(f"  [경고] 키워드 쇼츠 검색 실패({q}): {e}")
 
     if candidate_ids:
         fetched = []
@@ -487,25 +490,19 @@ def main():
     log(f"밈 후보: {keywords}")
     naver = naver_verify(keywords)
 
-    filtered_keywords = []
-    for kw in keywords:
-        n = naver.get(kw, {})
-        surge = n.get("surge_ratio")
-        ratio = n.get("ratio")
-        if surge is not None and surge < 0.6:
-            log(f"  [제외/주의] '{kw}' 최근 급등세 약함 (surge_ratio={surge})")
-            continue
-        if ratio is not None and ratio < 0.8:
-            log(f"  [제외/주의] '{kw}' 1020 검색 비중 낮음 (ratio={ratio})")
-            continue
-        filtered_keywords.append(kw)
-
-    final_keywords = filtered_keywords if filtered_keywords else keywords
-    log(f"최종 선정 키워드({len(final_keywords)}개): {final_keywords}")
+    # 10~20대 검색 비율(ratio)이 높은 후보를 우선 정렬하되 과도한 하드 컷오프는 피함
+    ranked_keywords = sorted(
+        keywords,
+        key=lambda kw: (
+            0 if (naver.get(kw, {}).get("surge_ratio") is None or naver.get(kw, {}).get("surge_ratio") >= 0.5) else 1,
+            -(naver.get(kw, {}).get("ratio") or 0.0),
+        ),
+    )
+    log(f"정렬된 선정 키워드({len(ranked_keywords)}개): {ranked_keywords}")
 
     items, related_by_kw = [], {}
     used_video_ids = set()
-    for kw in final_keywords:
+    for kw in ranked_keywords:
         related = search_shorts_for_keyword(
             kw,
             min_count=MIN_SHORTS_PER_MEME,
