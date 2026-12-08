@@ -159,7 +159,6 @@ def collect_youtube(max_videos=35):
         data = yt_get("videos", part="snippet,contentDetails,statistics", id=",".join(ids[i:i + 50]))
         for v in data.get("items", []):
             title = v["snippet"]["title"]
-            # 쇼츠 길이(보통 60초 이하, 여유 있게 90초 이하) 및 노이즈 필터 적용
             if iso_seconds(v["contentDetails"]["duration"]) <= 90 and not is_noise_title(title):
                 videos.append({
                     "id": v["id"],
@@ -195,14 +194,21 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
             "comments": v.get("comments", []),
         })
 
-    kw_low = keyword.lower()
+    # 괄호 안 영문/별칭이 있으면 핵심 키워드도 함께 매칭할 수 있게 토큰 추출
+    base_kw = re.sub(r"\([^)]*\)", "", keyword).strip() or keyword
+    tokens = [t.lower() for t in {keyword, base_kw} if t.strip()]
+
+    def has_match(text):
+        low = (text or "").lower()
+        return any(tok in low for tok in tokens)
+
     if pool_videos:
         for v in pool_videos:
-            if kw_low in v["title"].lower() or any(kw_low in c.lower() for c in v.get("comments", [])):
+            if has_match(v["title"]) or any(has_match(c) for c in v.get("comments", [])):
                 add_video(v)
 
     candidate_ids = []
-    queries = [f"{keyword} 밈 쇼츠", f"{keyword} 챌린지 쇼츠", f"{keyword} 쇼츠"]
+    queries = [f"{base_kw} 밈 쇼츠", f"{base_kw} 챌린지 릴스", f"{base_kw} 쇼츠"]
     for q in queries:
         if len(matched) + len(candidate_ids) >= min_count * 3:
             break
@@ -212,7 +218,7 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
                 part="id",
                 type="video",
                 videoDuration="short",
-                order="viewCount",
+                order="relevance",
                 regionCode="KR",
                 relevanceLanguage="ko",
                 publishedAfter=since_30d,
@@ -241,8 +247,8 @@ def search_shorts_for_keyword(keyword, min_count=MIN_SHORTS_PER_MEME, pool_video
                         "comments": [],
                     })
 
-        kw_first = [v for v in fetched if kw_low in v["title"].lower()]
-        others = [v for v in fetched if kw_low not in v["title"].lower()]
+        kw_first = [v for v in fetched if has_match(v["title"])]
+        others = [v for v in fetched if not has_match(v["title"])]
         for v in kw_first + others:
             if len(matched) >= min_count + 2:
                 break
@@ -441,12 +447,16 @@ def summarize_all(items):
             f"### 키워드: {it['keyword']}\n관련 영상 제목/댓글:\n" + "\n".join(it["snippets"][:6])
             + f"\n네이버 지표(참고): {json.dumps(it['naver'], ensure_ascii=False)}")
     prompt = (
-        "당신은 40대 직장인 독자에게 요즘 1020 밈을 쉽게 설명해주는 에디터입니다.\n"
-        "아래 키워드 각각에 대해 JSON 배열로만 답하세요. 확실하지 않은 유래는 지어내지 말고 "
-        "'정확한 유래는 불분명'이라고 쓰세요. 키워드 순서와 개수를 그대로 유지하세요.\n"
+        "당신은 40대 직장인 독자에게 요즘 1020 밈을 자연스럽게 설명해주는 에디터입니다.\n"
+        "아래 키워드 각각에 대해 JSON 배열로만 답하세요. 키워드 순서와 개수를 그대로 유지하세요.\n\n"
+        "[작성 규칙]\n"
+        "- '1줄 요약 / 2줄 요약 / 3줄 요약'이나 '뜻: / 유래: / 쓰는 상황:' 같은 항목별 끊어쓰기 포맷은 쓰지 마세요.\n"
+        "- 대신 제공된 영상 제목과 댓글 맥락을 바탕으로, 자연스럽고 매끄러운 일반 설명 문단(2~3문장 정도)으로 작성하세요.\n"
+        "- 영상 제목이나 댓글에 없는 구체적 설정·물건·규칙(예: 빨간색 물건 선택 같은 추측)은 절대 지어내지 마세요. 불확실한 유래는 '정확한 유래는 불분명합니다'처럼 자연스럽게 언급하세요.\n"
+        "- 춤 챌린지 성격이면 어떤 비트/음악에 맞춰 춤을 추는 흐름인지 있는 그대로 설명하세요.\n\n"
         '[{"keyword": "입력한 키워드 그대로", "title": "밈 이름", '
         '"category": "유행어|챌린지|음원|먹거리|기타 중 하나", '
-        '"summary": "3줄 요약(뜻, 유래, 쓰는 상황). 줄바꿈은 \\n", '
+        '"summary": "자연스러운 일반 설명 문단 (줄바꿈 없이 한 문단 또는 자연스러운 문장들로 작성)", '
         '"difficulty": "안전|주의|금지 중 하나 (40대가 쓰면 어색하거나 무례할 위험도)", '
         '"trend_status": "떡상 중|절정|끝물 중 하나"}]\n\n' + "\n\n".join(blocks)
     )
